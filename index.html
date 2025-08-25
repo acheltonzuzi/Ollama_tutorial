@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="pt">
+
+<head>
+    <meta charset="utf-8" />
+    <title>Chat Ollama</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+
+<body class="bg-gray-100 h-screen flex">
+    <main class="flex w-full">
+        <!-- Sidebar -->
+        <aside class="p-4 bg-blue-950 h-screen w-1/4 flex flex-col">
+            <h2 class="text-white text-lg font-bold mb-4">Chat Ollama</h2>
+            <div class="flex-1"></div>
+            <textarea id="prompt" placeholder="Digite sua mensagem..."
+                class="border rounded-md p-3 h-32 bg-blue-900 text-white resize-none"></textarea>
+            <button onclick="run()"
+                class="p-3 bg-blue-500 text-white rounded-md my-2 hover:bg-blue-600 transition">Enviar</button>
+        </aside>
+
+        <!-- Chat area -->
+        <section class="flex flex-col w-3/4 h-screen">
+            <div id="chat" class="flex-1 overflow-y-auto p-5 space-y-3 bg-white">
+                <!-- mensagens aparecem aqui -->
+            </div>
+        </section>
+    </main>
+
+    <script>
+        async function run() {
+            const promptInput = document.getElementById("prompt");
+            const chat = document.getElementById("chat");
+            const prompt = promptInput.value.trim();
+            if (!prompt) return;
+
+            // adicionar msg do usuário
+            addMessage("user", prompt);
+            promptInput.value = "";
+
+            // criar container da resposta do bot
+            const botMsg = addMessage("bot", "");
+
+            // chamada para Ollama
+            const res = await fetch("http://localhost:11434/api/chat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    model: "llama3.2",
+                    messages: [{ role: "user", content: prompt }],
+                    stream: true,
+                   
+                })
+            });
+
+            const reader = res.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = "";
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+
+                let idx;
+                while ((idx = buffer.indexOf("\n")) >= 0) {
+                    const line = buffer.slice(0, idx).trim();
+                    buffer = buffer.slice(idx + 1);
+                    if (!line) continue;
+                    try {
+                        const json = JSON.parse(line);
+                        const piece = json.message?.content ?? json.response ?? "";
+                        botMsg.querySelector("p").textContent += piece;
+                        chat.scrollTop = chat.scrollHeight;
+                    } catch (e) {
+                        console.error("linha inválida:", line);
+                    }
+                }
+            }
+        }
+
+        function addMessage(role, text) {
+            const chat = document.getElementById("chat");
+            const wrapper = document.createElement("div");
+            wrapper.className = role === "user"
+                ? "flex justify-end"
+                : "flex justify-start";
+
+            const bubble = document.createElement("div");
+            bubble.className = role === "user"
+                ? "bg-blue-500 text-white rounded-2xl px-4 py-2 max-w-xs shadow"
+                : "bg-gray-200 text-gray-900 rounded-2xl px-4 py-2 max-w-xs shadow";
+
+            const p = document.createElement("p");
+            p.textContent = text;
+
+            bubble.appendChild(p);
+            wrapper.appendChild(bubble);
+            chat.appendChild(wrapper);
+            chat.scrollTop = chat.scrollHeight;
+            return bubble;
+        }
+    </script>
+</body>
+
+</html>

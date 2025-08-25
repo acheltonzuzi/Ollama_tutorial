@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8" />
+  <title>Chat Ollama</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+<body class="bg-gray-100 h-screen flex flex-col">
+  <!-- Header -->
+  <header class="bg-orange-500 text-white p-4 shadow-md flex items-center justify-center">
+    <h1 class="text-lg font-semibold">🤖 Análise de Sentimentos</h1>
+  </header>
+
+  <!-- Chat area -->
+  <main id="chat" class="flex-1 overflow-y-auto p-4 space-y-3"></main>
+
+  <!-- Input area -->
+  <div class="bg-white shadow-lg p-3 flex items-center gap-2">
+    <textarea id="prompt" rows="1" placeholder="Digite sua mensagem..."
+      class="flex-1 border resize-none rounded-xl px-4 py-2 focus:outline-none focus:ring-2 focus:ring-orange-400"></textarea>
+    <button onclick="run()"
+      class="px-6 py-2 bg-orange-500 hover:bg-orange-600 transition text-white rounded-xl shadow">
+      Enviar
+    </button>
+  </div>
+
+  <script>
+    async function run() {
+      const promptInput = document.getElementById("prompt");
+      const chat = document.getElementById("chat");
+      const prompt = promptInput.value.trim();
+      if (!prompt) return;
+
+      addMessage("user", prompt);
+      promptInput.value = "";
+
+      // placeholder do bot
+      const botMsg = addMessage("bot", null);
+      botMsg.innerHTML = `
+        <div class="w-64 h-20 bg-gray-200 rounded-xl animate-pulse"></div>
+      `;
+
+      let finalText = ""; // acumula o JSON como string
+
+      const res = await fetch("http://localhost:11434/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: "llama3.1",
+          messages: [
+            {
+              role: "user",
+              content: `Tu és o melhor analista de sentimentos do mundo.
+                        Responde apenas em JSON (válido).
+                        Campos:
+                        - Sentiment: (positivo|negativo|neutro)
+                        - Emotion: (alegria|tristeza|raiva|surpresa|medo|nojo|ironia|nenhuma)
+                        - Confidence: (0..1)
+                        - Explanation: (curta em PT)
+                        Texto: ${prompt}`
+            }
+          ],
+          stream: true,
+          format: {
+            "type": "object",
+            "properties": {
+              "Sentiment": { "type": "string", "enum": ["positivo","negativo","neutro"] },
+              "Emotion": { "type": "string", "enum": ["alegria","tristeza","raiva","surpresa","medo","nojo","ironia","nenhuma"] },
+              "Confidence": { "type": "number" },
+              "Explanation": { "type": "string" }
+            },
+            "required": ["Sentiment","Confidence","Explanation"]
+          },
+          options: { temperature: 0 }
+        })
+      });
+
+      // --- streaming ---
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        let idx;
+        while ((idx = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (!line) continue;
+
+          try {
+            const evt = JSON.parse(line);
+            // Ollama /chat streama em evt.message.content
+            if (evt.message && typeof evt.message.content === "string") {
+              finalText += evt.message.content;
+            }
+            // quando evt.done === true, já teremos o JSON completo em finalText
+          } catch (e) {
+            // linhas não-JSON são ignoradas
+          }
+        }
+      }
+
+      // --- fim do stream: tentar parsear o JSON final ---
+      let data;
+      try {
+        // às vezes modelos devolvem \n ou espaços: trim antes
+        data = JSON.parse(finalText.trim());
+      } catch (e) {
+        botMsg.innerHTML = `
+          <div class="bg-red-100 text-red-800 p-3 rounded-xl">
+            Falha ao interpretar JSON. Resposta bruta:
+            <pre class="whitespace-pre-wrap break-words text-xs mt-2">${escapeHtml(finalText)}</pre>
+          </div>`;
+        return;
+      }
+
+      renderResult(botMsg, sanitizeData(data));
+    }
+
+    // Normaliza e protege contra valores fora do esperado
+    function sanitizeData(d) {
+      const s = (d.Sentiment || "").toString().toLowerCase();
+      const allowedS = ["positivo","negativo","neutro"];
+      const Sentiment = allowedS.includes(s) ? s : "neutro";
+
+      const e = (d.Emotion || "nenhuma").toString().toLowerCase();
+      const allowedE = ["alegria","tristeza","raiva","surpresa","medo","nojo","ironia","nenhuma"];
+      const Emotion = allowedE.includes(e) ? e : "nenhuma";
+
+      let c = Number(d.Confidence);
+      if (Number.isNaN(c)) c = 0;
+      c = Math.max(0, Math.min(1, c));
+
+      const Explanation = (d.Explanation || "").toString();
+
+      return { Sentiment, Emotion, Confidence: c, Explanation };
+    }
+
+    function renderResult(container, data) {
+      const sentiments = ["positivo","negativo","neutro"];
+      const icons = { positivo:"😊", negativo:"😡", neutro:"😐" };
+      const emotionIcons = {
+        alegria:"😂", tristeza:"😢", raiva:"😠", surpresa:"😮",
+        medo:"😨", nojo:"🤢", ironia:"😏", nenhuma:"🫥"
+      };
+
+      const percent = Math.round(data.Confidence * 100);
+      const barColor = percent < 50 ? "bg-red-500" : "bg-green-500";
+
+      container.innerHTML = `
+        <!-- Sentimento -->
+        <div class="flex gap-2 mb-3">
+          ${sentiments.map(s => `
+            <div class="flex items-center gap-2 px-4 py-2 rounded-xl shadow text-sm
+                        ${s === data.Sentiment ? "bg-orange-500 text-white font-semibold" : "bg-gray-200 text-gray-800"}">
+              <span>${icons[s]}</span><span class="capitalize">${s}</span>
+            </div>
+          `).join("")}
+        </div>
+
+        <!-- Emoção -->
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-sm font-medium mb-3
+                    bg-blue-100 text-blue-800">
+          <span>${emotionIcons[data.Emotion]}</span>
+          <span>Emoção: ${data.Emotion}</span>
+        </div>
+
+        <!-- Confiança -->
+        <div class="mb-3">
+          <div class="flex justify-between mb-1 text-sm">
+            <span class="font-medium text-gray-700">Confiança</span>
+            <span class="font-semibold text-gray-900">${percent}%</span>
+          </div>
+          <div class="w-full bg-gray-300 rounded-full h-4 overflow-hidden">
+            <div class="${barColor} h-4 transition-all" style="width:${percent}%"></div>
+          </div>
+        </div>
+
+        <!-- Explicação -->
+        <div class="bg-white p-3 rounded-xl shadow text-gray-800 text-sm border-l-4 border-orange-500">
+          ${escapeHtml(data.Explanation)}
+        </div>
+      `;
+    }
+
+    function addMessage(role, text) {
+      const chat = document.getElementById("chat");
+      const wrapper = document.createElement("div");
+      wrapper.className = role === "user" ? "flex justify-end" : "flex justify-start";
+
+      const bubble = document.createElement("div");
+      bubble.className = role === "user"
+        ? "bg-orange-500 text-white rounded-2xl px-4 py-2 max-w-sm shadow-md"
+        : "bg-gray-200 text-gray-900 rounded-2xl px-4 py-2 max-w-lg shadow-md";
+
+      if (text !== null && text !== undefined) {
+        const p = document.createElement("p");
+        p.textContent = text;
+        bubble.appendChild(p);
+      }
+
+      wrapper.appendChild(bubble);
+      chat.appendChild(wrapper);
+      chat.scrollTop = chat.scrollHeight;
+      return bubble; // devolve o container para substituir conteúdo depois
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+  </script>
+</body>
+</html>
